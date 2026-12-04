@@ -47,6 +47,62 @@ export const bot = new Bot(
   process.env.TELEGRAM_BOT_TOKEN!
 )
 
+const privacyPolicy = `HER WHISPERS – PRIVACY POLICY
+
+Your privacy matters to us. Before using this bot, please read and acknowledge the following:
+
+1. Information Collection: We collect your Telegram User ID to manage your interactions. We do not require your real name or Telegram username.
+2. Confidentiality: Your information and health-related questions will be treated as confidential and will not be publicly shared or sold.
+3. Medical Questions: Your questions are forwarded to designated healthcare professionals without requiring your name or username. Their responses are delivered directly to you through the bot.
+4. QR Code: You will receive a unique QR code to help protect the privacy of your interactions. Keep it private and do not share it with others.
+5. Data Protection: We take reasonable measures to protect your information from unauthorized access.
+6. Medical Disclaimer: The guidance provided is not a substitute for professional medical diagnosis or emergency care.
+
+USER CONSENT
+By clicking “Start” you confirm that you have read and understood this policy and consent to the collection and use of your information as described above.
+
+Thank you for trusting Her Whispers. Your privacy and well-being matter to us.`
+
+const privacyConsentKeyboard = new InlineKeyboard().text(
+  "Start",
+  "privacy_accept"
+)
+
+async function showPrivacyPolicy(ctx: any) {
+  await ctx.reply(privacyPolicy, {
+    reply_markup: privacyConsentKeyboard,
+  })
+}
+
+// Do not process bot features until the user has explicitly accepted.
+// /start, /privacy, and the consent button are the only allowed entry points.
+bot.use(async (ctx, next) => {
+  if (!ctx.from) return next()
+
+  const messageText = ctx.message?.text?.trim() ?? ""
+  const isEntryCommand = /^\/(start|privacy)(?:@[a-z0-9_]+)?(?:\s|$)/i.test(
+    messageText
+  )
+  const isConsentCallback =
+    ctx.callbackQuery?.data === "privacy_accept"
+
+  if (isEntryCommand || isConsentCallback) return next()
+
+  const consent = await prisma.bot_privacy_consents.findUnique({
+    where: { telegram_id: BigInt(ctx.from.id) },
+    select: { telegram_id: true },
+  })
+
+  if (consent) return next()
+
+  if (ctx.callbackQuery) {
+    await ctx.answerCallbackQuery({
+      text: "Please review and accept the privacy policy first.",
+    })
+  }
+  await showPrivacyPolicy(ctx)
+})
+
 /*
 |--------------------------------------------------------------------------
 | Short-lived caches
@@ -329,13 +385,21 @@ async function sendFirstQuestion(
 
 bot.command("start", async (ctx) => {
   if (ctx.from) {
+    const consent = await prisma.bot_privacy_consents.findUnique({
+      where: { telegram_id: BigInt(ctx.from.id) },
+      select: { telegram_id: true },
+    })
+
+    if (!consent) {
+      await showPrivacyPolicy(ctx)
+      return
+    }
+
     forgetStudent(ctx.from.id)
     await clearBotState(BigInt(ctx.from.id))
 
     const student = await getOrCreateStudent({
       telegramId: BigInt(ctx.from.id),
-      firstName: ctx.from.first_name,
-      lastName: ctx.from.last_name,
     })
 
     // If student has already chosen a language, show welcome & main menu
@@ -348,6 +412,39 @@ bot.command("start", async (ctx) => {
       }
     )
   }
+})
+
+bot.command("privacy", async (ctx) => {
+  await showPrivacyPolicy(ctx)
+})
+
+bot.callbackQuery("privacy_accept", async (ctx) => {
+  const telegramId = BigInt(ctx.from.id)
+  const existingConsent = await prisma.bot_privacy_consents.findUnique({
+    where: { telegram_id: telegramId },
+    select: { telegram_id: true },
+  })
+
+  if (existingConsent) {
+    await ctx.answerCallbackQuery({ text: "Your consent is already recorded." })
+    return
+  }
+
+  await ctx.answerCallbackQuery()
+  await prisma.bot_privacy_consents.upsert({
+    where: { telegram_id: telegramId },
+    create: { telegram_id: telegramId },
+    update: {},
+  })
+
+  forgetStudent(ctx.from.id)
+  await clearBotState(telegramId)
+  await getOrCreateStudent({ telegramId })
+
+  await ctx.reply(
+    "Please choose your preferred language / እባክዎ ቋንቋዎን ይምረጡ:",
+    { reply_markup: languageKeyboard() }
+  )
 })
 
 /*
@@ -691,11 +788,7 @@ bot.callbackQuery("get_pad_support", async (ctx) => {
   try {
     const telegramId = BigInt(ctx.from.id)
 
-    const student = await getOrCreateStudent({
-      telegramId,
-      firstName: ctx.from.first_name,
-      lastName: ctx.from.last_name,
-    })
+    const student = await getOrCreateStudent({ telegramId })
 
     const lang = student?.language || "en"
     const tr = t(lang)

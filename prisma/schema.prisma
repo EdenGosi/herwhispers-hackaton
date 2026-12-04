@@ -439,6 +439,11 @@ model bot_states {
   updated_at  DateTime @default(now()) @db.Timestamptz(6)
 }
 
+model bot_privacy_consents {
+  telegram_id BigInt   @id
+  accepted_at DateTime @default(now()) @db.Timestamptz(6)
+}
+
 enum health_question_status {
   PENDING
   ASSIGNED
